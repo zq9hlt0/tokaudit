@@ -135,7 +135,7 @@ Factual record of work sessions. Newest first.
 
 ## 2026-10-28 (publish + supervision diagnosis)
 
-- Published tokaudit v0.2.0 to https://github.com/anishpentyala/tokaudit (public). Route: cloud browser; GitHub /upload commit flow crashed the remote tab on every attempt, so files were committed one-by-one via the new-file editor flow (~40 granular commits). Verified by fresh anonymous clone: tree identical to local source (one cosmetic trailing-newline difference in local rules/providers.json), and fresh-clone test run passed 42/42.
+- Published tokaudit v0.2.0 to https://github.com/zq9hlt0/tokaudit (public). Route: cloud browser; GitHub /upload commit flow crashed the remote tab on every attempt, so files were committed one-by-one via the new-file editor flow (~40 granular commits). Verified by fresh anonymous clone: tree identical to local source (one cosmetic trailing-newline difference in local rules/providers.json), and fresh-clone test run passed 42/42.
 - Investigated roboflow/supervision #2674 (NumPy fallback thick rectangle borders) as an external contribution candidate. Diagnosis: already fixed on develop with pixel-equality parity tests; verified locally (158/158 tests/cv2/test_drawing.py pass against opencv-headless 5.0.0). Issue thread shows the remaining fallback-parity primitives claimed/completed by the issue author and another contributor; the recent _cv2 bugs (#2840, #2841) are already open PRs. No unclaimed, non-duplicative work there; dropped.
 - v0.2.1 work started: cache simulation is now scoped per session_id (separate namespaces; requests without one share the default namespace as before). 2 new tests (cross-session cold miss, no-session backwards compatibility); 44/44 pass. Not yet published to GitHub.
 - Queued (main, via outreach feedback): validate the Langfuse adapter against Langfuse's official published schema (fern API definitions at github.com/langfuse/langfuse fern/apis/server/definition/observations.yml + commons.yml). Early finding to verify next run: the v2 observations API returns input/output as RAW STRINGS (JSON serialized), and `input` is only in the optional `io` field group, so the adapter's detection (`input` + startTime present) and message handling must tolerate string-JSON input and missing input, with loud skips for unsupported shapes. Add synthetic fixtures built from official docs/examples incl. unsupported formats; report evidence and limitations.
@@ -175,7 +175,7 @@ Factual record of work sessions. Newest first.
 - TDD per repo norms: two failing regression tests first (rotated mask extent mismatch; translated-out empty mask kept with surviving clipped box), both failed on unpatched main, both pass after.
 - Verification: tests/datasets + tests/utilities/test_box_ops.py = 1143 passed, 361 skipped (GPU/network), 0 failed. Reporter's reproduce.py after patch: every sweep row median IoU 1.000, 0.0% IoU<0.7, 0 empty masks. ruff check + ruff format clean.
 - NOT published: rf-detr CLA is mandatory and not accepted; no fork, no branch push, no PR, no CLA interaction. Awaiting user decision held by main.
-- tokaudit HEAD ec67e4f CI green: https://github.com/anishpentyala/tokaudit/actions/runs/40788907113
+- tokaudit HEAD ec67e4f CI green: https://github.com/zq9hlt0/tokaudit/actions/runs/40788907113
 
 ## 2026-10-29 ~11:50 PM PT - estimator rework: word-based hybrid + synthetic benchmark
 
