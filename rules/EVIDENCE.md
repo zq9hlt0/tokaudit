@@ -184,3 +184,14 @@ intermediate-message approximation. Tests are synthetic protocol controls.
 Tokenizer limitation: eligible canonical prefix counts must be nondecreasing.
 If merging across a content boundary decreases them, analysis stops before
 writing a report. This is a simulator limitation, not an invalid API request.
+
+## Native response-usage fields (checked 2026-12-23)
+
+Used only for usage comparison on plain text-only request logs, not for model
+policy, pricing, or simulation. The caller must label and match the usage to its
+request. See the untouched source records rather than treating fixtures as
+observed provider data.
+
+- [OpenAI Chat Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/): the response has `usage.prompt_tokens` and examples put `cached_tokens` inside `usage.prompt_tokens_details`. Chat does not use the Responses write field in this mapping.
+- [OpenAI Responses prompt-caching guide](https://developers.openai.com/api/docs/guides/prompt-caching?prompt-cache-api=responses): `usage.input_tokens_details.cached_tokens` counts reads and excludes writes; optional `cache_write_tokens` counts writes. Ordinary input is inclusive `input_tokens` minus these two buckets. Nested TTL write counts partition the write total and are not added to it.
+- [Anthropic prompt-caching guide](https://platform.claude.com/docs/en/build-with-claude/prompt-caching): the documented equation is `total_input_tokens = cache_read_input_tokens + cache_creation_input_tokens + input_tokens`. The normalizer only computes that total when all three fields contain explicit counts. Cache TTL detail is a breakdown of the cache-creation total, not additional input.

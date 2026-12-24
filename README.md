@@ -364,7 +364,33 @@ TOML parsing uses the standard library on Python 3.11+ and the bundled
 ## Provider-reported usage
 
 When an export carries real usage fields, the report adds a
-"Provider-reported vs simulated" section. Supported today: Helicone rows
+"Provider-reported vs simulated" section. For a **plain text-only request
+record**, you can attach the matched provider response's native `usage` object
+without converting its fields yourself:
+
+```json
+{"id":"demo-1","provider":"openai","model":"gpt-6-astra","prompt":"Synthetic example","provider_usage":{"schema":"openai-responses","usage":{"input_tokens":2400,"input_tokens_details":{"cached_tokens":1600,"cache_write_tokens":400}}}}
+```
+
+These are invented counts, not a provider response. Use exactly one of these
+schema labels and set `provider` explicitly to the matching provider:
+
+| Schema | Source fields | What goes into the diagnostic |
+| --- | --- | --- |
+| `openai-chat` | `prompt_tokens`, `prompt_tokens_details.cached_tokens` | The reported input count already includes cached tokens. No write count is inferred. |
+| `openai-responses` | `input_tokens`, `input_tokens_details.cached_tokens`, optional `input_tokens_details.cache_write_tokens` | Input is already inclusive. Read and write counts are separate. TTL details are not counted again. |
+| `anthropic-messages` | `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` | The three buckets are exclusive. Inclusive input is reported only when all three counts are present. |
+
+This is an input extension, not a directly ingestible API response or streaming
+event format. Pair the request and final usage object yourself. You can still
+supply `actual_usage` on plain logs instead; do not send both fields on one
+record. Null Anthropic cache counts and missing fields stay unknown; explicit
+zero is kept. Bad mapped field types, conflicting fields from incompatible
+schemas, or an OpenAI cache subtotal above the reported inclusive input stop the
+read. A simulation for a different provider does not compare this tagged usage.
+No prices, cache policy, tokenization, or simulation results change.
+
+Existing adapter support: Helicone rows
 (`prompt_cache_read_tokens` / `prompt_cache_write_tokens` /
 `prompt_tokens`, typed fields on HeliconeRequest), Langfuse
 `usageDetails` (cache key families pinned by Langfuse's own

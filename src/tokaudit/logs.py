@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .adapters import adapt
+from .native_usage import native_usage
 
 from .jsoninput import DuplicateJSONMember, unique_object
 
@@ -59,6 +60,9 @@ class Request:
     # Provider-reported token usage when the source export includes it
     # (e.g. Helicone prompt_cache_read_tokens). Never synthesized.
     actual_usage: Optional[Dict[str, int]] = None
+    # Set only for explicitly declared native usage, not legacy adapters or
+    # caller-normalized counts (which lack a known source provider).
+    actual_usage_provider: Optional[str] = None
 
     def canonical(self) -> str:
         return "\n".join(f"<{m.role}>\n{m.text}" for m in self.messages)
@@ -214,6 +218,17 @@ def parse_record(obj: Dict[str, Any], idx: int = 0) -> Request:
     else:
         provider = "generic"
 
+    source_provider = None
+    if 'provider_usage' in obj:
+        if 'actual_usage' in obj:
+            raise ValueError(f'record {rid}: supply provider_usage or actual_usage, not both')
+        try:
+            source_provider, actual_usage = native_usage(obj['provider_usage'], provider_hint)
+        except ValueError as exc:
+            raise ValueError(f'record {rid}: {exc}') from None
+    else:
+        actual_usage = _parse_actual_usage(obj.get('actual_usage'), rid)
+
     return Request(
         rid=rid, model=model, provider=provider,
         messages=messages, breakpoints=breakpoints, ts=ts,
@@ -223,7 +238,7 @@ def parse_record(obj: Dict[str, Any], idx: int = 0) -> Request:
             if (obj.get("prompt_cache_key") or obj.get("cache_key"))
             else None
         ),
-        actual_usage=_parse_actual_usage(obj.get("actual_usage"), rid),
+        actual_usage=actual_usage, actual_usage_provider=source_provider,
     )
 
 
@@ -250,7 +265,10 @@ def load_log(path: str) -> List[Request]:
                         f"{path}:{idx + 1}: expected a JSON object per line"
                     )
                 try:
-                    requests.append(parse_record(adapt(obj), idx))
+                    normalized = adapt(obj)
+                    if normalized is not obj and 'provider_usage' in obj:
+                        raise ValueError('provider_usage is supported only on plain request records')
+                    requests.append(parse_record(normalized, idx))
                 except ValueError as exc:
                     raise SystemExit(f"{path}:{idx + 1}: {exc}")
     except OSError as exc:

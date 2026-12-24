@@ -145,11 +145,10 @@ def build_report(
 
 
 def _provider_reported(requests: List[Request], sim: SimulationResult) -> Optional[Dict]:
-    """Compare provider-reported usage with the simulation when the export
-    carried real usage fields (Helicone rows today). Providers count with
-    their own tokenizers and hidden context, so exact equality is not
-    expected; large divergence means the simulation or the log's coverage
-    should be questioned."""
+    """Compare exported usage only with an eligible, uniquely matching simulation.
+    Provider tokenizers and hidden context mean exact equality is not
+    expected; large divergence calls for checking the simulation and export.
+    """
     from collections import Counter
 
     with_usage = [r for r in requests if r.actual_usage]
@@ -160,8 +159,9 @@ def _provider_reported(requests: List[Request], sim: SimulationResult) -> Option
     ambiguous = sorted(rid for rid in request_counts.keys() | simulation_counts.keys()
                        if request_counts[rid] > 1 or simulation_counts[rid] > 1)
     costs = {c.rid: c for c in sim.per_request if c.rid not in ambiguous}
-    matched = [(r, costs[r.rid]) for r in with_usage
-               if r.rid in costs and r.rid not in ambiguous]
+    eligible = [r for r in with_usage if r.rid in costs and r.rid not in ambiguous]
+    matched = [(r, costs[r.rid]) for r in eligible
+               if r.actual_usage_provider in (None, sim.provider)]
     result = {
         "requests_with_usage": len(with_usage),
         "requests_compared": len(matched),
@@ -175,6 +175,8 @@ def _provider_reported(requests: List[Request], sim: SimulationResult) -> Option
                  "context differ from the canonical render, so exact equality is not expected. "
                  "Divergence alone is not evidence of a billing discrepancy."),
     }
+    if len(eligible) != len(matched):
+        result['note'] += ' Explicit native usage is not compared with a different provider simulation.'
     # Aggregates can hide equal-and-opposite errors. Keep field-specific
     # request evidence; absence is not zero and never contributes a delta.
     fields = (("cache_read_tokens", "read"), ("cache_write_tokens", "written"),
