@@ -73,6 +73,8 @@ def build_report(
             "simulated_savings_units": round(sim.savings_units, 1),
             "simulated_savings_pct": round(sim.savings_pct, 1),
             "wasted_write_tokens": sim.wasted_write_tokens,
+            **({"cache_partition_count": sim.cache_partition_count}
+               if sim.cache_partition_count is not None else {}),
         },
         "cache_simulation": [
             {
@@ -212,7 +214,13 @@ def _recommendations(
 ) -> List[str]:
     recs: List[str] = []
     total_repeated = sum(d.repeated_tokens for d in dups)
-    if dups:
+    if dups and sim.cache_partition_count is not None:
+        recs.append(
+            f"Inspect {len(dups)} repeated block(s) within each cache partition. "
+            "The descriptive search can find matches across partitions; those matches "
+            "cannot be reused by the partitioned simulation."
+        )
+    elif dups:
         recs.append(
             f"Hoist {len(dups)} repeated block(s) (~{total_repeated} repeated tokens) "
             "into one stable cached prefix (system or developer message) instead of "

@@ -31,12 +31,13 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
-from .logs import Request
+from .logs import Request, cache_partition_count
 from .rules import ProviderRules
 
 
 TokenKey = Union[bytes, Tuple[int, ...]]
 PrefixKey = Tuple[TokenKey, tuple]
+CacheNamespace = Tuple[str, Optional[str], Optional[str], Optional[str]]
 
 
 def _prefix_key(tokens: List[int]) -> TokenKey:
@@ -73,6 +74,7 @@ class SimulationResult:
     wasted_write_tokens: int
     notes: List[str] = field(default_factory=list)
     skipped: List[Tuple[str, str, str]] = field(default_factory=list)
+    cache_partition_count: Optional[int] = None
 
     @property
     def savings_units(self) -> float:
@@ -92,6 +94,7 @@ def simulate(
     force_family: Optional[str] = None,
     isolate_sessions: bool = False,
 ) -> SimulationResult:
+    partitions = cache_partition_count(requests)
     no_ts = any(r.ts is None for r in requests)
     # A partial chronology cannot position untimed requests. Apply the
     # documented log-order/no-expiry assumption to the whole simulation,
@@ -133,16 +136,15 @@ def simulate(
     assumed_notes: List[str] = []
     family_note_added: set = set()
 
-    # Cache namespaces mirror documented provider scope: entries are shared
-    # within one organization and region for a given model, and a supplied
-    # prompt_cache_key separates reuse between groups (rules/EVIDENCE.md).
-    # Records carry no org/region fields, so one shared org+region is assumed;
-    # that can overstate reuse when a log mixes accounts. --isolate-sessions
-    # is an explicit conservative scenario (not provider semantics) that also
-    # partitions by the app's session_id.
-    caches: Dict[Tuple[str, Optional[str], Optional[str]], Dict[PrefixKey, Union[float, Fraction]]] = {}
-    read_marks: Dict[Tuple[str, Optional[str], Optional[str]], Dict[Tuple[PrefixKey, int], bool]] = {}
-    generations: Dict[Tuple[str, Optional[str], Optional[str]], Dict[PrefixKey, int]] = {}
+    # Reuse, cache generations and wasted-write attribution must all share
+    # exactly the same namespace, including caller-declared boundaries.
+    def namespace_of(req: Request) -> CacheNamespace:
+        return (req.model, req.cache_key, req.cache_partition,
+                req.session_id if isolate_sessions else None)
+
+    caches: Dict[CacheNamespace, Dict[PrefixKey, Union[float, Fraction]]] = {}
+    read_marks: Dict[CacheNamespace, Dict[Tuple[PrefixKey, int], bool]] = {}
+    generations: Dict[CacheNamespace, Dict[PrefixKey, int]] = {}
     written_marks: Dict[int, List[Tuple[PrefixKey, int]]] = {}  # request index -> boundary keys written
 
     per_request: List[RequestCost] = []
@@ -180,7 +182,7 @@ def simulate(
         if mm != rules.min_prefix_tokens:
             min_pref = mm
 
-        namespace = (req.model, req.cache_key, req.session_id if isolate_sessions else None)
+        namespace = namespace_of(req)
         cache = caches.setdefault(namespace, {})
         hash_read = read_marks.setdefault(namespace, {})
         cache_generations = generations.setdefault(namespace, {})
@@ -295,7 +297,7 @@ def simulate(
     wasted = 0
     for i, delta in charged_delta:
         req = ordered[i]
-        ns = (req.model, req.cache_key, req.session_id if isolate_sessions else None)
+        ns = namespace_of(req)
         ns_reads = read_marks.get(ns, {})
         if not any(ns_reads.get(h, False) for h in written_marks.get(i, [])):
             wasted += delta
@@ -304,12 +306,20 @@ def simulate(
             "Some tokens were written to cache but never re-read; single-use "
             "prefixes cost extra whenever the family charges for writes."
         )
-    notes.append(
-        "Cache namespace model (rules/EVIDENCE.md, OpenAI 2026-10-28): entries shared "
-        "within one organization + region per model; a record's prompt_cache_key "
-        "separates reuse groups. Logs carry no org/region fields, so one shared "
-        "org+region is assumed - mixed-account logs can overstate reuse."
-    )
+    if partitions is None:
+        notes.append(
+            "Cache namespace model (rules/EVIDENCE.md, OpenAI 2026-10-28): entries shared "
+            "within one organization + region per model; a record's prompt_cache_key "
+            "separates reuse groups. No cache_partition labels supplied, so one shared "
+            "org+region is assumed - mixed-account logs can overstate reuse."
+        )
+    else:
+        notes.append(
+            f"Using {partitions} caller-declared cache partitions in this provider group. "
+            "Simulated cache reuse and duplicate collapse do not cross their boundaries. "
+            "Labels are not verified provider routing; descriptive repeated-text search "
+            "still spans the group."
+        )
     if isolate_sessions:
         notes.append(
             "--isolate-sessions active: cache entries are additionally partitioned by "
@@ -338,4 +348,5 @@ def simulate(
         wasted_write_tokens=wasted,
         notes=notes,
         skipped=skipped,
+        cache_partition_count=partitions,
     )

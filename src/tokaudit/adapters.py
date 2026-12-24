@@ -202,8 +202,17 @@ def _retain_cache_identity(source: Dict[str, Any], target: Dict[str, Any]) -> No
 def adapt(obj: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize a known export record to parse_record's input shape.
 
-    Returns the object unchanged when no adapter matches.
+    Returns the object unchanged when no adapter matches. The caller's
+    explicit cache_partition annotation is top-level export metadata, never
+    inferred from an API request body or other fields.
     """
+    normalized = _adapt(obj)
+    if normalized is not obj and 'cache_partition' in obj:
+        normalized['cache_partition'] = obj['cache_partition']
+    return normalized
+
+
+def _adapt(obj: Dict[str, Any]) -> Dict[str, Any]:
     if _is_litellm_spendlog_v2_envelope(obj):
         raise ValueError(
             "this looks like a LiteLLM /spend/logs/v2 paginated envelope "

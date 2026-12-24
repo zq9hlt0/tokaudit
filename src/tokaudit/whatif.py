@@ -13,7 +13,7 @@ from dataclasses import replace
 from fractions import Fraction
 from typing import Callable, Dict, List, Optional, Tuple
 
-from .logs import Request
+from .logs import Request, cache_partition_count
 from .prefix import SimulationResult, simulate
 from .rules import ProviderRules
 
@@ -127,33 +127,32 @@ def _dedup(
     """Scenario: exact duplicate requests collapsed to their first occurrence.
 
     A duplicate is exact only when everything the log represents matches:
-    model, full canonically rendered prompt, prompt_cache_key, and
-    session_id, and explicit cache-breakpoint layout. Sampling parameters are not part of the log format, so two
+    model, full canonically rendered prompt, prompt_cache_key, session_id,
+    cache_partition and explicit breakpoint layout. Sampling settings are not represented, so two
     identical requests may still have been intentional independent samples;
     that judgment stays with the user.
     """
     caveats = [
         "Collapsing duplicates is only safe when the duplicates are "
         "interchangeable. Distinctions the log represents (model, prompt, "
-        "prompt_cache_key, session_id, explicit cache-breakpoint layout) are preserved, but the log does not "
-        "record organization, region, or sampling parameters (e.g. "
-        "temperature), so identical requests may have been deliberate "
-        "independent samples or billed to different accounts. Treat the "
+        "prompt_cache_key, session_id, cache_partition, explicit cache-breakpoint layout) "
+        "are preserved. Without labels, organization and regional boundaries are unknown. "
+        "Unrepresented sampling settings can still hide deliberate independent samples. Treat the "
         "saving as available only after confirming the duplicates were "
         "redundant.",
         "Non-mutating: the as-is simulation above is unchanged; this scenario "
         "shows what the cost would have been without the exact repeats.",
     ]
-    seen: Dict[Tuple[str, Tuple[Tuple[str, str], ...], Optional[str], Optional[str], Tuple[int, ...]], str] = {}
+    seen: set = set()
     kept: List[Request] = []
     dropped: List[str] = []
     for r in requests:
-        key = (r.model, tuple((m.role, m.text, m.block_ends, m.cache_points) for m in r.messages), r.cache_key, r.session_id,
-               tuple(r.breakpoints))
+        key = (r.model, tuple((m.role, m.text, m.block_ends, m.cache_points) for m in r.messages),
+               r.cache_key, r.session_id, r.cache_partition, tuple(r.breakpoints))
         if key in seen:
             dropped.append(r.rid)
         else:
-            seen[key] = r.rid
+            seen.add(key)
             kept.append(r)
     sim = simulate(kept, encode, rules, force_family=force_family,
                    isolate_sessions=isolate_sessions)
@@ -315,6 +314,7 @@ def run_scenarios(
     force_family: Optional[str] = None,
     isolate_sessions: bool = False,
 ) -> List[Dict]:
+    cache_partition_count(requests)
     out = []
     for name in names:
         if name not in _RUNNERS:

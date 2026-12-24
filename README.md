@@ -312,10 +312,10 @@ expires. Within the simulator's model this never reduces hits (a proven
 model property), but it is a hypothetical timing scenario, not a
 real-world bound - real hits also depend on best-effort provider prefix
 routing and concurrency. `dedup` collapses exact duplicate requests
-(same model, rendered prompt, prompt_cache_key, session_id and explicit
-cache-breakpoint layout - only
-safe if the duplicates were redundant, which sampling parameters and
-organization, not present in the log, can decide).
+(same model, rendered prompt, prompt_cache_key, session_id, cache_partition
+and explicit cache-breakpoint layout). Only collapse repeats when they are
+actually redundant; unrepresented sampling settings or account boundaries
+can make otherwise identical repeats necessary.
 `anthropic-1h` (Anthropic logs only) re-simulates with the documented
 1-hour cache option - TTL 3600s, writes at 2x base input instead of
 1.25x, reads unchanged - so pricier writes and the longer reuse window
@@ -344,6 +344,43 @@ never silently mis-parse). Raw formats: OpenAI chat style
 generic `{"prompt": "..."}`. Optional `id`, `ts`/`timestamp`/`created`
 (epoch or ISO-8601). Explicit `cache_control` / `prompt_cache_breakpoint`
 markers in the log are honored.
+
+## Simulate pooled logs with separate cache partitions (source only)
+
+If a file pools requests known to be in separate cache scopes, annotate every
+request line with a top-level `cache_partition` string. Use a private, opaque
+label for each known boundary, such as `scope-a` or `scope-b`, rather than a
+real account ID. The label is an offline annotation, not a provider request
+parameter or a replacement for `prompt_cache_key`. Case and spacing remain
+exact, and all-whitespace or non-string labels are invalid. If any record has
+a label, unlabeled records are an error. An error stops before report output.
+A wholly unlabeled file keeps the existing shared-scope assumption.
+
+For example, take the same long cache-eligible prompt at times 0, 1, and 2.
+Label the requests `scope-a`, `scope-b`, and `scope-a`. The simulator now
+shows a miss, a miss, then a possible hit in `scope-a`. The `dedup` what-if
+keeps the first two requests and considers collapsing only the third.
+
+```sh
+python examples/make_cache_partition_demo.py > /tmp/tokaudit-partitions.jsonl
+tokaudit analyze /tmp/tokaudit-partitions.jsonl --tokenizer estimate --format json \
+  --what-if dedup --omit-content-previews --dup-max-shingles 0
+```
+
+Put the annotation on the outer export row for supported gateway adapters,
+not inside an embedded request body. `organization`, `workspace`, or other
+vendor fields are not used to infer labels. The JSON summary reports the
+number of explicit labels per provider group, never their values. Markdown
+reports the same count in the notes. Other report fields, such as request IDs
+and content previews, can still be sensitive. Repeated-text search remains
+descriptive across the provider group; its matches are not cross-scope hits.
+
+A label is the caller's assertion, not verified metadata or a routing
+prediction. OpenAI documents [organization and regional cache boundaries](https://developers.openai.com/api/docs/guides/prompt-caching).
+Anthropic documents [organization boundaries and platform-dependent workspace
+isolation](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+Use the boundary appropriate to your export. This feature changes simulation
+and the what-if scenarios, not provider-reported usage or integrity checks.
 
 ## Configuration
 
@@ -424,8 +461,9 @@ provider usage or billing data.
   caching is approximated as one write at the end of the prompt with
   intermediate message boundaries becoming readable.
 - Requests without timestamps are treated as if nothing expires.
-- One shared organization and region is assumed (logs carry no such
-  fields); mixed-account logs can overstate reuse.
+- One shared cache scope per provider group is assumed unless the export
+  supplies complete `cache_partition` labels. Mixed-account logs without
+  these annotations can overstate reuse.
 - Savings are in multiples of the base input rate, not dollars, so the
   result stays correct as prices change. Multiply by your current price.
 - The estimator backend is a heuristic; use `--tokenizer exact` for

@@ -29,7 +29,7 @@ import json
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from .adapters import adapt
 from .native_usage import native_usage
@@ -63,6 +63,8 @@ class Request:
     # Set only for explicitly declared native usage, not legacy adapters or
     # caller-normalized counts (which lack a known source provider).
     actual_usage_provider: Optional[str] = None
+    # Explicit offline label, not an API cache key or a value for display.
+    cache_partition: Optional[str] = field(default=None, repr=False)
 
     def canonical(self) -> str:
         return "\n".join(f"<{m.role}>\n{m.text}" for m in self.messages)
@@ -162,7 +164,32 @@ def _parse_actual_usage(value: Any, rid: str) -> Optional[Dict[str, int]]:
     return usage
 
 
+def _check_cache_partition(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("cache_partition must be a non-blank string")
+    return value
+
+
+_CACHE_PARTITION_COVERAGE = "cache_partition must be supplied on every request or none"
+
+
+def cache_partition_count(requests: Iterable[Request]) -> Optional[int]:
+    partitions = set()
+    unlabeled = False
+    for request in requests:
+        label = request.cache_partition
+        if label is None:
+            unlabeled = True
+        else:
+            partitions.add(_check_cache_partition(label))
+        if partitions and unlabeled:
+            raise ValueError(_CACHE_PARTITION_COVERAGE)
+    return len(partitions) if partitions else None
+
+
 def parse_record(obj: Dict[str, Any], idx: int = 0) -> Request:
+    cache_partition = (_check_cache_partition(obj['cache_partition'])
+                       if 'cache_partition' in obj else None)
     rid = str(obj.get("id") or f"req-{idx}")
     model = str(obj.get("model") or "unknown")
     ts = _parse_ts(obj.get("ts", obj.get("timestamp", obj.get("created"))))
@@ -239,11 +266,13 @@ def parse_record(obj: Dict[str, Any], idx: int = 0) -> Request:
             else None
         ),
         actual_usage=actual_usage, actual_usage_provider=source_provider,
+        cache_partition=cache_partition,
     )
 
 
 def load_log(path: str) -> List[Request]:
     requests: List[Request] = []
+    has_partitions = None
     try:
         with open(path, "r", encoding="utf-8") as fh:
             for idx, line in enumerate(fh):
@@ -268,7 +297,12 @@ def load_log(path: str) -> List[Request]:
                     normalized = adapt(obj)
                     if normalized is not obj and 'provider_usage' in obj:
                         raise ValueError('provider_usage is supported only on plain request records')
-                    requests.append(parse_record(normalized, idx))
+                    request = parse_record(normalized, idx)
+                    present = request.cache_partition is not None
+                    if has_partitions is not None and present != has_partitions:
+                        raise ValueError(_CACHE_PARTITION_COVERAGE)
+                    has_partitions = present
+                    requests.append(request)
                 except ValueError as exc:
                     raise SystemExit(f"{path}:{idx + 1}: {exc}")
     except OSError as exc:
