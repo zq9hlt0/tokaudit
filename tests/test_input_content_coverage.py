@@ -10,8 +10,8 @@ from tokaudit.cli import main
     [{'type': 'image_url', 'image_url': {'url': 'private-image'}}],
     [{'type': 'text', 'text': 'same'}, {'type': 'image', 'source': {'data': 'private'}}],
     [{'type': 'input_audio', 'input_audio': {'data': 'private'}}],
-    [{'type': 'tool_use', 'name': 'search', 'input': {'q': 'private'}}],
-    [{'type': 'tool_result', 'content': 'private'}],
+    [{'type': 'tool_use', 'input': {'q': 'private'}}],
+    [{'type': 'tool_result', 'content': [{'type': 'image', 'source': 'private'}]}],
     [{'type': 'thinking', 'thinking': 'private'}],
     [{'type': 'text', 'text': {'not': 'text'}}],
     [{'type': 'text'}], ['private'], 42, {'text': 'private'}, None,
@@ -22,18 +22,22 @@ def test_rejects_unrepresented_content_without_echoing_payload(content):
     assert 'private' not in str(exc.value)
 
 
-@pytest.mark.parametrize('field,value', [('tools', [{'name': 'private'}]),
-                                        ('functions', [{'name': 'private'}]),
-                                        ('tool_choice', 'auto')])
-def test_rejects_request_tool_configuration(field, value):
-    with pytest.raises(ValueError, match='unsupported.*tool|unsupported.*function'):
+@pytest.mark.parametrize('field,value', [
+    ('tools', {'name': 'private'}), ('functions', ['private']),
+    ('tool_choice', 'required'), ('tool_choice', {'type': 'tool', 'name': 'private'}),
+    ('function_call', {'name': 'private'})])
+def test_rejects_unrepresented_tool_configuration(field, value):
+    with pytest.raises(ValueError, match='unsupported.*tool|unsupported.*function') as exc:
         parse_record({'prompt': 'same', field: value})
+    assert 'private' not in str(exc.value)
 
 
-@pytest.mark.parametrize('field', ['tool_calls', 'function_call'])
-def test_rejects_message_tool_payload(field):
-    with pytest.raises(ValueError, match='unsupported.*tool|unsupported.*function'):
-        parse_record({'messages': [{'role': 'assistant', 'content': '', field: [{'id': 'private'}]}]})
+@pytest.mark.parametrize('field,value', [('tool_calls', 'private'), ('tool_calls', ['private']),
+                                        ('function_call', 'private'), ('tool_call_id', 7)])
+def test_rejects_malformed_message_tool_payload(field, value):
+    with pytest.raises(ValueError, match='unsupported.*tool|unsupported.*function') as exc:
+        parse_record({'messages': [{'role': 'assistant', 'content': '', field: value}]})
+    assert 'private' not in str(exc.value)
 
 
 @pytest.mark.parametrize('content', ['plain', '', [{'type': 'text', 'text': 'plain'}],
@@ -56,20 +60,19 @@ def test_mixed_log_fails_on_unsupported_row_before_report(tmp_path, capsys):
 
 @pytest.mark.parametrize('kind', ['litellm', 'langfuse', 'helicone'])
 @pytest.mark.parametrize('field', ['tools', 'functions'])
-def test_export_adapters_do_not_drop_unsupported_request_fields(kind, field):
+def test_export_adapters_keep_tool_definitions(kind, field):
     from tokaudit.adapters import adapt
     body = {'messages': [{'role': 'user', 'content': 'same'}],
-            field: [{'name': 'private'}]}
+            field: [{'name': 'lookup'}]}
     if kind == 'litellm':
         row = {'request_id': 'x', 'startTime': 0, **body}
     elif kind == 'langfuse':
         row = {'id': 'x', 'startTime': 0, 'traceId': 't', 'input': json.dumps(body)}
     else:
         row = {'request_id': 'x', 'request_body': json.dumps(body)}
-    normalized = adapt(row)
-    assert normalized[field] == body[field]
-    with pytest.raises(ValueError, match='unsupported'):
-        parse_record(normalized)
+    request = parse_record(adapt(row))
+    assert [m.role for m in request.messages] == ['tools', 'user']
+    assert request.messages[0].text == '{"name":"lookup"}'
 
 
 @pytest.mark.parametrize('kind', ['litellm', 'langfuse', 'helicone'])
@@ -85,12 +88,6 @@ def test_export_adapter_multimodal_parts_rejected(kind):
         row = {'request_id': 'x', 'request_body': json.dumps({'messages': messages})}
     with pytest.raises(ValueError, match='unsupported'):
         parse_record(adapt(row))
-
-
-@pytest.mark.parametrize('role', ['tool', 'function'])
-def test_tool_and_function_roles_cannot_lose_identity(role):
-    with pytest.raises(ValueError, match='unsupported tool/function'):
-        parse_record({'messages': [{'role': role, 'content': 'same'}]})
 
 
 @pytest.mark.parametrize('field', ['tools', 'functions', 'tool_choice', 'function_call'])

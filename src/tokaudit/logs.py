@@ -11,6 +11,8 @@ Supported line formats (one JSON object per line, JSONL):
   cache breakpoint. A top-level ``system`` becomes the first message.
 - Generic: ``{"prompt": "..."}`` (or ``text``) becomes a single user
   message.
+- Tool traffic: ``tools``/``functions`` become a first ``tools`` message;
+  tool calls and results are kept as compact JSON blocks.
 
 Optional fields: ``id``, ``ts``/``timestamp``/``created`` (epoch seconds or
 ISO-8601 string), ``provider`` (explicit override).
@@ -44,6 +46,10 @@ class Message:
     # None means one text block, including legacy Python API messages.
     block_ends: Optional[Tuple[int, ...]] = None
     cache_points: Tuple[int, ...] = ()
+    # One kind per block when a message carries tool payloads, so literal text
+    # that looks like a rendered tool call never shares its cache identity.
+    # Empty for text-only messages.
+    kinds: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -91,44 +97,126 @@ def _parse_ts(value: Any) -> Optional[Union[int, float]]:
     return None
 
 
-def _content_to_text(content: Any) -> str:
-    """Accept represented text only; never silently discard other content."""
+_MARKERS = ("cache_control", "prompt_cache_breakpoint")
+
+# (kind, text, carries a cache marker)
+Block = Tuple[str, str, bool]
+
+
+def _marked(part: Any) -> bool:
+    return isinstance(part, dict) and any(key in part for key in _MARKERS)
+
+
+def _render(value: Any) -> str:
+    """Compact JSON in the logged key order, which providers cache by."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _unmarked(part: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: value for key, value in part.items() if key not in _MARKERS}
+
+
+def _text_part(part: Any) -> str:
+    if not isinstance(part, dict) or part.get("type") not in ("text", "input_text", None):
+        raise ValueError("unsupported message content: only text and tool parts are represented")
+    if not isinstance(part.get("text"), str):
+        raise ValueError("text content must be a string")
+    return part["text"]
+
+
+def _block(part: Any) -> Block:
+    kind = part.get("type") if isinstance(part, dict) else None
+    if kind == "tool_use":
+        if not isinstance(part.get("name"), str) or "input" not in part:
+            raise ValueError("unsupported message content: tool_use needs a name and input")
+        return "tool_use", _render(_unmarked(part)), _marked(part)
+    if kind == "tool_result":
+        body, marked = _unmarked(part), _marked(part)
+        inner = body.get("content")
+        if isinstance(inner, list):
+            for item in inner:
+                _text_part(item)
+                marked = marked or _marked(item)
+            body["content"] = [_unmarked(item) for item in inner]
+        elif inner is not None and not isinstance(inner, str):
+            raise ValueError("unsupported message content: tool_result must hold text")
+        return "tool_result", _render(body), marked
+    return "text", _text_part(part), _marked(part)
+
+
+def _content_blocks(content: Any) -> List[Block]:
+    """Accept represented content only; never silently discard other content."""
     if isinstance(content, str):
-        return content
+        return [("text", content, False)]
     if isinstance(content, list):
-        texts = []
-        for part in content:
-            if not isinstance(part, dict) or part.get("type") not in ("text", "input_text", None):
-                raise ValueError("unsupported message content: only text parts are represented")
-            if not isinstance(part.get("text"), str):
-                raise ValueError("text content must be a string")
-            texts.append(part["text"])
-        return "".join(texts)
-    raise ValueError("unsupported message content: expected a string or text-part list")
+        return [_block(part) for part in content]
+    raise ValueError("unsupported message content: expected a string or part list")
 
 
-def _message(role: str, content: Any) -> Message:
-    text = _content_to_text(content)
-    if not isinstance(content, list):
+def _message(role: str, blocks: List[Block], split: bool) -> Message:
+    """One message from its blocks; split keeps the block boundaries."""
+    text = "".join(block[1] for block in blocks)
+    if not split:
         return Message(role, text)
-    ends, points, end = [], [], 0
-    for index, part in enumerate(content):
-        end += len(part["text"])
+    ends, end = [], 0
+    for _, part, _ in blocks:
+        end += len(part)
         ends.append(end)
-        if "cache_control" in part or "prompt_cache_breakpoint" in part:
-            points.append(index)
-    return Message(role, text, tuple(ends), tuple(points))
+    points = tuple(i for i, block in enumerate(blocks) if block[2])
+    kinds = tuple(block[0] for block in blocks)
+    if all(kind == "text" for kind in kinds):
+        kinds = ()
+    return Message(role, text, tuple(ends), points, kinds)
 
 
-def _breakpoint_marked(content: Any) -> bool:
-    if isinstance(content, list):
-        for part in content:
-            if isinstance(part, dict) and (
-                "cache_control" in part or "prompt_cache_breakpoint" in part
-            ):
-                return True
-    return False
+def _definitions(obj: Dict[str, Any], rid: str) -> List[Block]:
+    """Tool and function definitions, which providers cache ahead of the prompt."""
+    blocks: List[Block] = []
+    for field in ("tools", "functions"):
+        value = obj.get(field)
+        if value in (None, [], {}):
+            continue
+        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+            raise ValueError(f"record {rid}: unsupported {field}: expected a list of objects")
+        for item in value:
+            function = item.get("function")
+            marked = _marked(item) or _marked(function)
+            item = _unmarked(item)
+            if isinstance(function, dict):
+                item["function"] = _unmarked(function)
+            blocks.append((field, _render(item), marked))
+    # Any other choice changes what the provider can reuse, and is not modelled.
+    for field, default in (("tool_choice", ("auto", {"type": "auto"})),
+                           ("function_call", ("auto",))):
+        value = obj.get(field)
+        if value not in (None, [], {}) and value not in default:
+            raise ValueError(f"record {rid}: unsupported {field} setting; only auto is modelled")
+    return blocks
 
+
+def _calls(m: Dict[str, Any], rid: str) -> Tuple[List[Block], List[Block]]:
+    """Blocks to put before and after a message's content."""
+    before: List[Block] = []
+    after: List[Block] = []
+    # "name" tells function results apart; on other roles it stays ignored.
+    for field in ("tool_call_id",) + (("name",) if m.get("role") == "function" else ()):
+        value = m.get(field)
+        if value in (None, "", [], {}):
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"record {rid}: unsupported {field}: expected a string")
+        before.append((field, _render({field: value}), False))
+    calls = m.get("tool_calls")
+    if calls not in (None, [], {}):
+        if not isinstance(calls, list) or not all(isinstance(c, dict) for c in calls):
+            raise ValueError(f"record {rid}: unsupported tool_calls: expected a list of objects")
+        after += [("tool_calls", _render(_unmarked(c)), _marked(c)) for c in calls]
+    call = m.get("function_call")
+    if call not in (None, [], {}):
+        if not isinstance(call, dict):
+            raise ValueError(f"record {rid}: unsupported function_call: expected an object")
+        after.append(("function_call", _render(call), False))
+    return before, after
 
 
 def _parse_actual_usage(value: Any, rid: str) -> Optional[Dict[str, int]]:
@@ -164,17 +252,21 @@ def parse_record(obj: Dict[str, Any], idx: int = 0) -> Request:
     ts = _parse_ts(obj.get("ts", obj.get("timestamp", obj.get("created"))))
     provider_hint = str(obj.get("provider") or "").lower()
 
-    for field in ("tools", "functions", "tool_choice", "function_call"):
-        if obj.get(field) not in (None, [], {}):
-            raise ValueError(f"record {rid}: unsupported {field} configuration; export represented text-only requests")
     messages: List[Message] = []
     breakpoints: List[int] = []
 
+    def add(role: str, blocks: List[Block], split: bool) -> None:
+        messages.append(_message(role, blocks, split))
+        if any(block[2] for block in blocks):
+            breakpoints.append(len(messages) - 1)
+
+    definitions = _definitions(obj, rid)
+    if definitions:
+        add("tools", definitions, True)
+
     system = obj.get("system")
     if system is not None:
-        messages.append(_message("system", system))
-        if _breakpoint_marked(system):
-            breakpoints.append(len(messages) - 1)
+        add("system", _content_blocks(system), isinstance(system, list))
 
     raw_messages = obj.get("messages")
     if raw_messages is None:
@@ -194,16 +286,14 @@ def parse_record(obj: Dict[str, Any], idx: int = 0) -> Request:
         role = m.get("role", "user")
         if not isinstance(role, str) or not role:
             raise ValueError(f"record {rid}: message role must be a nonempty string")
-        if role in ("tool", "function"):
-            raise ValueError(f"record {rid}: unsupported tool/function message role")
-        for field in ("tool_calls", "function_call", "tool_call_id"):
-            if m.get(field) not in (None, [], {}):
-                raise ValueError(f"record {rid}: unsupported {field} message payload")
-        messages.append(
-            _message(role, m.get("content"))
-        )
-        if _breakpoint_marked(m.get("content")):
-            breakpoints.append(len(messages) - 1)
+        before, after = _calls(m, rid)
+        content = m.get("content")
+        if content is None and after:
+            blocks: List[Block] = []
+        else:
+            blocks = _content_blocks(content)
+        add(role, before + blocks + after,
+            isinstance(content, list) or bool(before or after))
 
     if provider_hint in ("openai", "anthropic"):
         provider = provider_hint

@@ -42,7 +42,7 @@ seed 20261029; not real workload data):
 
 ## Anthropic text-block cache boundaries
 
-For text-only Anthropic requests, explicit `cache_control` markers end at
+For Anthropic requests, explicit `cache_control` markers end at
 that content block, even when more text follows in the same message. The
 simulator writes only at designated blocks. Reads search prior writes at up
 to 20 block positions per breakpoint, counting the breakpoint itself. A
@@ -53,7 +53,7 @@ keeps different text-block layouts and marker positions separate.
 Requests without block markers retain the labeled automatic-caching scenario
 assumption, not a claim that the logged request opted in. Canonical token
 counts remain approximate relative to provider chat templates. This does not
-model tool/image/thinking blocks, provider routing, concurrent requests or
+model image or thinking blocks, provider routing, concurrent requests or
 mixed per-block TTLs. The existing configured cache lifetime and rates still
 apply; `--what-if anthropic-1h` is a separate scenario. Other providers keep
 the existing message-boundary approximation. If the selected tokenizer merges
@@ -220,21 +220,32 @@ model, cache key, session and breakpoint layout. Token counts and the rendering
 template are unchanged. This prevents these structural aliases, not every
 difference between the canonical template and a provider's real rendering.
 
-## Text-only input coverage
+## Input coverage
 
-Analysis requires strings or lists of text/input_text parts with string text.
-Non-text parts (images, audio, tool-use/results, thinking) and malformed content
-are rejected instead of being silently discarded or stringified. Nonempty tool
-and function configuration, tool-call payloads and tool/function-role messages
-are also rejected. The LiteLLM, Langfuse and Helicone adapters preserve these
-fields for this check. A mixed JSONL log fails at the unsupported row before
-writing a report; it does not silently analyze only the text subset.
+Analysis reads text, tool definitions, tool calls and tool results:
 
-This is a text-only audit, not multimodal token counting or a full provider
-request validator. Ordinary text and text-part cache markers remain supported.
+- `tools` and `functions` lists are placed ahead of the system prompt, so a
+  changed definition breaks the cached prefix behind it. A `cache_control`
+  marker on a tool is a cache breakpoint.
+- OpenAI `tool_calls`, `function_call` and `tool`/`function` role messages, and
+  Anthropic `tool_use` and `tool_result` blocks, are counted as compact JSON in
+  the logged key order. A tool call and ordinary text with the same characters
+  do not share a cache identity.
+- `tool_choice` and `function_call` may be absent or `auto`. Other values are
+  rejected, because their effect on caching is not modelled.
+
+Token counts for tool payloads are approximate even with `tiktoken`: providers
+render definitions and calls in their own formats and do not publish all of
+them. Images, audio, thinking blocks and tool results holding anything but text
+are rejected instead of being dropped or stringified, as is malformed content.
+The LiteLLM, Langfuse and Helicone adapters preserve these fields for this
+check. A mixed JSONL log fails at the unsupported row before writing a report;
+it does not silently analyze only part of it.
+
+This is not multimodal token counting or a full provider request validator.
 Other request settings still need the simulation's existing assumptions and
-duplicate-scenario caveats. Re-export a deliberately scoped text-only workload
-rather than deleting unsupported fields and treating the result as the original.
+duplicate-scenario caveats. Re-export a deliberately scoped workload rather
+than deleting unsupported fields and treating the result as the original.
 
 ## Provider-usage comparison coverage
 
@@ -713,10 +724,9 @@ in normal input diagnostics.
 
 An omitted role keeps the existing `user` default. Nonempty custom string
 roles retain their exact spelling, without whitespace/case normalization or
-a new provider-specific role allowlist. Existing tool/function-role rejection
-is unchanged. This applies to message lists carried by the supported gateway
+a new provider-specific role allowlist. This applies to message lists carried by the supported gateway
 adapters too. A mixed log stops at the invalid row before publishing a report;
-this is still a text-only audit, not complete provider request validation.
+this is not complete provider request validation.
 
 ### Duplicate finding locations
 

@@ -105,7 +105,7 @@ def simulate(
         )
     if rules.name == "anthropic":
         notes.append(
-            "Anthropic text-only model: writes only at designated blocks; reads "
+            "Anthropic block model: writes only at designated blocks; reads "
             "search prior writes within 20 block positions per breakpoint. "
             "Configured lifetime/rates still apply, not mixed per-block TTLs; "
             "provider routing and concurrency are not modeled. "
@@ -199,14 +199,20 @@ def simulate(
             for block_index, end in enumerate(ends):
                 prefix_text = "\n".join(parts[:k] + [f"<{message.role}>\n{message.text[:end]}"])
                 toks = encode(prefix_text)
-                prefix_layout = tuple(layout + [(message.role, end, tuple(ends[:block_index + 1]))])
+                kinds = message.kinds[:block_index + 1] if block_mode else message.kinds
+                # A leading run of text is the same cached prefix whether or
+                # not a tool block follows it later in the message.
+                if all(kind == "text" for kind in kinds):
+                    kinds = ()
+                prefix_layout = tuple(
+                    layout + [(message.role, end, tuple(ends[:block_index + 1]), kinds)])
                 bounds.append((len(toks), (_prefix_key(toks), prefix_layout)))
                 if k in req.breakpoints and (
                     not block_mode or block_index in message.cache_points
                     or (not message.cache_points and block_index == len(ends) - 1)
                 ):
                     marked_indices.append(len(bounds) - 1)
-            layout.append((message.role, len(message.text), tuple(ends)))
+            layout.append((message.role, len(message.text), tuple(ends), message.kinds))
         total = len(encode(req.canonical())) if req.messages else 0
         eligible = [(b, h) for b, h in bounds if b >= min_pref]
         counts = [b for b, _ in bounds] + [total]

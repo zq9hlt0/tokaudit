@@ -185,7 +185,7 @@ _REQUEST_CONTENT_FIELDS = ("tools", "functions", "tool_choice", "function_call")
 
 def _retain_content_fields(source: Dict[str, Any], target: Dict[str, Any]) -> None:
     # The parser must see unrepresented request content before it can reject
-    # it. Dropping these fields here would bypass text-only coverage checks.
+    # it. Dropping these fields here would bypass the input coverage checks.
     for key in _REQUEST_CONTENT_FIELDS:
         if key in source:
             target[key] = source[key]

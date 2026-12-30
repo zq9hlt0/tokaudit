@@ -43,12 +43,6 @@ def test_cli_stops_at_physical_line_before_partial_report(tmp_path,capsys,mode):
     assert ':3:' in str(error.value) and 'message role must be a nonempty string' in str(error.value)
     assert capsys.readouterr().out==''
 
-@pytest.mark.parametrize('role',['tool','function'])
-def test_existing_unsupported_tool_role_rejection_unchanged(role):
-    with pytest.raises(ValueError,match='unsupported tool/function'):
-        parse_record({'messages':[{'role':role,'content':'same'}]})
-
-
 def test_valid_request_not_mutated_or_normalized():
     obj={'messages':[{'role':'custom Role','content':'same'}]}
     before=json.dumps(obj)

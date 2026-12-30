@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- Logs with tool definitions, tool calls and tool results are now analyzed
+  instead of rejected, which covers ordinary agent traffic. Definitions come
+  first in the cached prefix. Their token counts are approximate. `tool_choice`
+  other than `auto`, images, audio and thinking blocks are still rejected.
+
 ### Fixed
 
 - Duplicate search keeps disjoint shared regions in the same messages as
