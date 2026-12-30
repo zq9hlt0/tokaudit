@@ -419,7 +419,7 @@ adversarial case where a volatile timestamp inside the system prompt
 destroys every cache match).
 
 See `rules/providers.json` for the dated provider rules and their source
-URLs, and `PROVENANCE.md` for how this project is built and credited.
+URLs.
 
 ## Development
 
