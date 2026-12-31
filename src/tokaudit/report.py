@@ -27,7 +27,12 @@ def build_report(
     below_min = [
         c.rid for c in sim.per_request if c.total_input < rules.min_prefix_tokens
     ]
-    recommendations = _recommendations(sim, dups, rules, below_min)
+    # Definitions and tool turns cannot be moved into a system message.
+    tool_traffic = any(
+        m.role in ("tools", "tool", "function") or m.kinds
+        for r in requests for m in r.messages
+    )
+    recommendations = _recommendations(sim, dups, rules, below_min, tool_traffic)
     pricing = None
     if price_sheet is not None:
         from .prices import cost_usd
@@ -207,10 +212,19 @@ def _recommendations(
     dups: List[DuplicateBlock],
     rules: ProviderRules,
     below_min: List[str],
+    tool_traffic: bool = False,
 ) -> List[str]:
     recs: List[str] = []
     total_repeated = sum(d.repeated_tokens for d in dups)
-    if dups:
+    if dups and tool_traffic:
+        recs.append(
+            f"{len(dups)} repeated block(s) (~{total_repeated} repeated tokens). Move "
+            "the text you control, such as instructions and documents, into one stable "
+            "cached prefix (system or developer message). Tool definitions are already "
+            "at the front of the prompt and tool results belong to the turn that "
+            "produced them; keep both unchanged between requests so they stay cacheable."
+        )
+    elif dups:
         recs.append(
             f"Hoist {len(dups)} repeated block(s) (~{total_repeated} repeated tokens) "
             "into one stable cached prefix (system or developer message) instead of "

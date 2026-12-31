@@ -1,6 +1,7 @@
 """Tool definitions, calls and results are counted and keep their own identity."""
 import json
 
+from tokaudit.cli import main
 from tokaudit.logs import parse_record
 from tokaudit.prefix import simulate
 from tokaudit.rules import load_rules
@@ -92,3 +93,17 @@ def test_shared_text_block_is_read_whatever_follows_it():
          record({"type": "tool_result", "tool_use_id": "t", "content": "ok"}, 1)],
         lambda text: list(text.encode()), rules)
     assert result.per_request[1].read > 0
+
+
+def test_repeated_tool_definitions_are_not_advised_into_a_system_message(tmp_path):
+    def advice(row):
+        log, out = tmp_path / "log.jsonl", tmp_path / "report.json"
+        log.write_text("".join(json.dumps({**row, "id": str(i)}) + "\n" for i in range(3)))
+        main(["analyze", str(log), "--format", "json", "--output", str(out)])
+        return out.read_text()
+
+    plain = advice({"model": CLAUDE, "messages": [{"role": "user", "content": LONG}]})
+    assert "Hoist 1 repeated block(s)" in plain
+    with_tools = advice({"model": CLAUDE, "tools": [tool()], "messages": ASK})
+    assert "Hoist" not in with_tools
+    assert "Tool definitions are already at the front of the prompt" in with_tools
